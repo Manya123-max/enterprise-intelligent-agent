@@ -68,6 +68,7 @@ app.include_router(chats.router, prefix="/api/v1")
 app.include_router(demo.router, prefix="/api/v1")
 
 
-@app.get("/health")
+@app.api_route("/", methods=["GET", "HEAD"])
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health():
     return {"status": "ok", "app": settings.APP_NAME, "version": settings.VERSION}
