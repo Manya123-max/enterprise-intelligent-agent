@@ -29,6 +29,7 @@ langchain-google-community==2.0.3
 langgraph==0.2.38
 
 # Embeddings
+fastembed==0.5.1
 sentence-transformers==3.2.1
 
 # Web Search

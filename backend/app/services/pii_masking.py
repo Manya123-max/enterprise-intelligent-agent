@@ -8,6 +8,23 @@ from typing import Tuple, Optional
 
 
 @lru_cache(maxsize=1)
+def _is_low_memory_container() -> bool:
+    """Detect <= 1 GB container RAM limits (e.g. Render 512 MB tier)."""
+    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                raw = f.read().strip()
+            if raw and raw != "max":
+                limit_bytes = int(raw)
+                # Ignore huge host-unbounded sentinel values (> 64 GB)
+                if 0 < limit_bytes <= 1024 * 1024 * 1024:
+                    return True
+        except Exception:
+            continue
+    return False
+
+
+@lru_cache(maxsize=1)
 def _get_presidio_engines():
     from presidio_analyzer import AnalyzerEngine
     from presidio_anonymizer import AnonymizerEngine
@@ -17,9 +34,13 @@ def _get_presidio_engines():
 def mask_pii(text: str) -> Tuple[str, Optional[str]]:
     """
     Returns (masked_text, description_of_what_was_masked | None).
-    Falls back to regex if Presidio is disabled, unavailable, or fails to load.
+    Falls back to regex if Presidio is disabled, unavailable, or container RAM <= 1 GB.
     """
-    presidio_enabled = os.getenv("PRESIDIO_ENABLED", "true").lower() not in ("0", "false", "no")
+    raw_flag = os.getenv("PRESIDIO_ENABLED")
+    if raw_flag is not None:
+        presidio_enabled = raw_flag.lower() not in ("0", "false", "no")
+    else:
+        presidio_enabled = not _is_low_memory_container()
     if presidio_enabled:
         try:
             analyzer, anonymizer = _get_presidio_engines()

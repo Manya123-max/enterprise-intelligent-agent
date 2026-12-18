@@ -2,6 +2,8 @@
 LLM factory — resolves active DB-registered endpoints (with encrypted SecretVault keys)
 and falls back to environment settings when no default endpoint is configured.
 """
+import os
+from functools import lru_cache
 from typing import Optional
 from langchain_core.language_models import BaseChatModel
 from app.core.config import settings
@@ -134,10 +136,36 @@ def get_llm(temperature: float = 0.1, endpoint_id: Optional[int] = None) -> Base
     )
 
 
-from functools import lru_cache
+class _FastEmbedEmbeddings:
+    """Lightweight ONNX-backed embeddings adapter matching LangChain's interface."""
+
+    def __init__(self, model_name: str) -> None:
+        from fastembed import TextEmbedding
+
+        cache_dir = os.getenv("FASTEMBED_CACHE_PATH")
+        if not cache_dir and os.path.isdir("/app/.model_cache"):
+            cache_dir = "/app/.model_cache"
+        kwargs = {"cache_dir": cache_dir} if cache_dir else {}
+        self._model = TextEmbedding(model_name=model_name, **kwargs)
+
+    def embed_query(self, text: str) -> list[float]:
+        vec = next(self._model.embed([text]))
+        return vec.tolist() if hasattr(vec, "tolist") else list(vec)
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        return [v.tolist() if hasattr(v, "tolist") else list(v) for v in self._model.embed(texts)]
 
 
 @lru_cache(maxsize=1)
 def get_embeddings():
+    """Return cached embeddings backend, preferring low-RAM ONNX FastEmbed."""
+    use_torch = os.getenv("USE_TORCH_EMBEDDINGS", "false").lower() in ("1", "true", "yes")
+    if not use_torch:
+        try:
+            return _FastEmbedEmbeddings(settings.EMBEDDING_MODEL)
+        except Exception:
+            pass
     from langchain_huggingface import HuggingFaceEmbeddings
     return HuggingFaceEmbeddings(model_name=settings.EMBEDDING_MODEL)
