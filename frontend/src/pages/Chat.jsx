@@ -191,9 +191,13 @@ export default function Chat() {
       }
       window.dispatchEvent(new CustomEvent("nexus:chats-updated"));
     } catch (err) {
+      const detail = err.response?.data?.detail;
+      const fallback = err.response
+        ? `Request failed (HTTP ${err.response.status})`
+        : err.message || "Something went wrong.";
       const errorMsg = {
         role: "error",
-        content: err.response?.data?.detail || "Something went wrong.",
+        content: typeof detail === "string" ? detail : fallback,
         retryQuery: queryText,
       };
       setMessages((prev) =>
