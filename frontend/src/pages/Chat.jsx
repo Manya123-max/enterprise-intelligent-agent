@@ -20,6 +20,9 @@ const ROUTE_LABELS = {
   sf_web:      { label: "Salesforce + Web",         color: "bg-healthy-container text-on-healthy-container" },
   both:        { label: "Internal + Web",           color: "bg-primary-container text-on-primary-container" },
   all:         { label: "All Sources",              color: "bg-primary-container text-on-primary-container" },
+  email_draft: { label: "Email Confirmation Gate",  color: "bg-warning-container text-on-warning-container" },
+  gmail_mcp:   { label: "Gmail MCP",                color: "bg-healthy-container text-on-healthy-container" },
+  smtp:        { label: "SMTP Email",               color: "bg-healthy-container text-on-healthy-container" },
   blocked:     { label: "Guardrail Blocked",        color: "bg-error-container text-on-error-container" },
 };
 
@@ -99,6 +102,9 @@ export default function Chat() {
   const [webSearchMode, setWebSearchMode] = useState("off");
   const [quality, setQuality] = useState("medium");
   const [expandedRefs, setExpandedRefs] = useState({});
+  const [emailDrafts, setEmailDrafts] = useState({});
+  const [sendingEmailIdx, setSendingEmailIdx] = useState(null);
+  const [emailErrors, setEmailErrors] = useState({});
 
   const bottomRef = useRef(null);
   const userName = localStorage.getItem("nexus_name") || "User";
@@ -127,7 +133,12 @@ export default function Chat() {
       .get(sessionId)
       .then(({ data }) => {
         setSessionMeta(data);
-        setMessages(data.messages || []);
+        setMessages(
+          (data.messages || []).map((m) => ({
+            ...m,
+            pendingAction: m.metrics?.pending_action || null,
+          }))
+        );
         if (data.agent_id) setSelectedAgentId(String(data.agent_id));
         if (data.collection_id) setSelectedCollectionId(String(data.collection_id));
       })
@@ -158,6 +169,7 @@ export default function Chat() {
         route: data.route,
         pii: data.pii_detected,
         guardrail: data.guardrail_triggered,
+        pendingAction: data.pending_action || null,
         metrics: {
           latency_ms: data.latency_ms,
           tokens_used: data.tokens_used,
@@ -205,6 +217,63 @@ export default function Chat() {
   async function handleRetry(errorIndex, queryText) {
     if (loading || !queryText) return;
     await executeQuery(queryText, errorIndex);
+  }
+
+  async function handleConfirmEmail(msgIndex, baseAction) {
+    const draft = emailDrafts[msgIndex] || baseAction;
+    setSendingEmailIdx(msgIndex);
+    setEmailErrors((prev) => ({ ...prev, [msgIndex]: "" }));
+    try {
+      const { data } = await queryApi.confirmEmail({
+        session_id: sessionId ? Number(sessionId) : null,
+        agent_id: selectedAgentId ? Number(selectedAgentId) : null,
+        connector_id: baseAction.connector_id || null,
+        to: draft.to || "",
+        subject: draft.subject || "",
+        body: draft.body || "",
+      });
+
+      setMessages((prev) => [
+        ...prev.map((m, idx) =>
+          idx === msgIndex
+            ? {
+                ...m,
+                pendingAction: {
+                  ...(m.pendingAction || {}),
+                  ...draft,
+                  status: "sent",
+                  channel: data.channel,
+                },
+              }
+            : m
+        ),
+        {
+          role: "assistant",
+          content: `Email sent via **${data.channel === "gmail_mcp" ? "Gmail MCP" : "SMTP Fallback"}** to \`${data.to}\` (Subject: *${data.subject}*).`,
+          route: data.channel,
+          trace: [`[EmailNode] Approved by user and dispatched via ${data.channel}.`],
+          metrics: {},
+        },
+      ]);
+      window.dispatchEvent(new CustomEvent("nexus:chats-updated"));
+    } catch (err) {
+      setEmailErrors((prev) => ({
+        ...prev,
+        [msgIndex]: err.response?.data?.detail || "Failed to send email.",
+      }));
+    } finally {
+      setSendingEmailIdx(null);
+    }
+  }
+
+  function handleCancelEmail(msgIndex) {
+    setMessages((prev) =>
+      prev.map((m, idx) =>
+        idx === msgIndex && m.pendingAction
+          ? { ...m, pendingAction: { ...m.pendingAction, status: "cancelled" } }
+          : m
+      )
+    );
   }
 
   const toggleSaveSession = async () => {
@@ -420,6 +489,132 @@ export default function Chat() {
                       {msg.content}
                     </ReactMarkdown>
                   </div>
+
+                  {/* Confirmation Gate for Outbound Email */}
+                  {msg.pendingAction?.type === "send_email" && (() => {
+                    const action = msg.pendingAction;
+                    const draft = emailDrafts[i] || action;
+                    const isSent = action.status === "sent";
+                    const isCancelled = action.status === "cancelled";
+                    const locked = isSent || isCancelled;
+                    const channelLabel =
+                      action.channel === "gmail_mcp"
+                        ? "Gmail MCP · send_message"
+                        : action.channel === "smtp"
+                        ? "SMTP Fallback"
+                        : "Credentials Required (Gmail MCP / SMTP)";
+
+                    return (
+                      <section className="rounded-lg border border-outline-variant bg-surface p-lg flex flex-col gap-md">
+                        <div className="flex flex-wrap items-center justify-between gap-sm">
+                          <div className="flex items-center gap-xs">
+                            <span className="material-symbols-outlined text-[18px] text-primary">
+                              mark_email_read
+                            </span>
+                            <span className="font-title text-title-md text-on-surface">
+                              Email Confirmation Gate
+                            </span>
+                          </div>
+                          <span
+                            className={`font-label text-label-sm px-sm py-0.5 rounded-full ${
+                              isSent
+                                ? "bg-healthy-container text-on-healthy-container"
+                                : isCancelled
+                                ? "bg-surface-subtle text-on-surface-muted"
+                                : action.channel === "unconfigured"
+                                ? "bg-warning-container text-on-warning-container"
+                                : "bg-info-container text-on-info-container"
+                            }`}
+                          >
+                            {isSent
+                              ? `Sent via ${action.channel === "gmail_mcp" ? "Gmail MCP" : "SMTP"}`
+                              : isCancelled
+                              ? "Cancelled"
+                              : channelLabel}
+                          </span>
+                        </div>
+
+                        {emailErrors[i] && (
+                          <div className="p-sm rounded-sm bg-error-container border border-error-accent/30 text-on-error-container font-body text-body-sm">
+                            {emailErrors[i]}
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-sm">
+                          <label className="flex flex-col gap-xs">
+                            <span className="font-label text-label-sm text-on-surface-muted">To</span>
+                            <input
+                              type="email"
+                              disabled={locked}
+                              value={draft.to || ""}
+                              placeholder="recipient@company.com"
+                              onChange={(e) =>
+                                setEmailDrafts((prev) => ({
+                                  ...prev,
+                                  [i]: { ...draft, to: e.target.value },
+                                }))
+                              }
+                              className="px-md py-xs rounded-sm border border-outline bg-surface-card text-body-sm text-on-surface disabled:opacity-60 focus:border-primary focus:outline-none"
+                            />
+                          </label>
+                          <label className="flex flex-col gap-xs">
+                            <span className="font-label text-label-sm text-on-surface-muted">Subject</span>
+                            <input
+                              type="text"
+                              disabled={locked}
+                              value={draft.subject || ""}
+                              placeholder="Email subject"
+                              onChange={(e) =>
+                                setEmailDrafts((prev) => ({
+                                  ...prev,
+                                  [i]: { ...draft, subject: e.target.value },
+                                }))
+                              }
+                              className="px-md py-xs rounded-sm border border-outline bg-surface-card text-body-sm text-on-surface disabled:opacity-60 focus:border-primary focus:outline-none"
+                            />
+                          </label>
+                        </div>
+
+                        <label className="flex flex-col gap-xs">
+                          <span className="font-label text-label-sm text-on-surface-muted">Body</span>
+                          <textarea
+                            rows={4}
+                            disabled={locked}
+                            value={draft.body || ""}
+                            onChange={(e) =>
+                              setEmailDrafts((prev) => ({
+                                ...prev,
+                                [i]: { ...draft, body: e.target.value },
+                              }))
+                            }
+                            className="px-md py-sm rounded-sm border border-outline bg-surface-card text-body-sm text-on-surface disabled:opacity-60 focus:border-primary focus:outline-none"
+                          />
+                        </label>
+
+                        {!locked && (
+                          <div className="flex flex-wrap items-center justify-end gap-sm">
+                            <button
+                              type="button"
+                              onClick={() => handleCancelEmail(i)}
+                              disabled={sendingEmailIdx === i}
+                              className="px-md py-xs rounded-sm border border-outline-variant bg-surface-card text-on-surface-variant hover:text-on-surface font-label text-label-sm cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleConfirmEmail(i, action)}
+                              disabled={sendingEmailIdx === i}
+                              className="inline-flex items-center gap-xs px-lg py-xs rounded-sm bg-primary text-on-primary hover:bg-primary-hover font-label text-label-sm cursor-pointer disabled:opacity-50"
+                            >
+                              <span className="material-symbols-outlined text-[16px]">send</span>
+                              <span>{sendingEmailIdx === i ? "Sending..." : "Approve & Send Email"}</span>
+                            </button>
+                          </div>
+                        )}
+                      </section>
+                    );
+                  })()}
 
                   {/* Route Badge & Run Metrics */}
                   <div className="flex flex-wrap items-center justify-between gap-sm pt-md border-t border-outline-variant">

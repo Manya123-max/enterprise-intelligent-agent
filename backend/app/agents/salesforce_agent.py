@@ -39,7 +39,7 @@ Respond with ONLY one word: soql, rag, or both."""
 SF_SYNTHESIS_PROMPT = """You are Enterprise Intelligent Agent, an enterprise AI assistant.
 Synthesize the Salesforce data below into a clear, cited answer.
 
-For RAG results, cite as [SF:{source_name}].
+For RAG results, cite as [SF:{{source_name}}].
 For SOQL results, cite as [SF:Live Query — {soql_summary}].
 
 RAG Context:
@@ -158,7 +158,7 @@ async def run_salesforce_agent(state: AgentState) -> dict:
             }
 
         # ── Step 1: Classify retrieval path ────────────────────────────────
-        llm = get_llm(temperature=0)
+        llm = get_llm(temperature=0, endpoint_id=state.get("llm_endpoint_id"))
         classifier = ChatPromptTemplate.from_messages([("human", PATH_CLASSIFIER_PROMPT)])
         path = (await (classifier | llm | StrOutputParser()).ainvoke({"query": state["query"]})).strip().lower()
         if path not in ("soql", "rag", "both"):

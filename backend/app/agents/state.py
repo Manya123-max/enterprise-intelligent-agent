@@ -15,6 +15,8 @@ class AgentState(TypedDict):
     web_search_mode: str         # "off" | "web" | "deep_research"
     quality: str                 # "low" | "medium" | "high"
     chat_history: List[dict]
+    enabled_tools: Optional[List[str]]
+    email_intent: bool
 
     # Routing
     route: str          # "internal" | "web" | "salesforce" | "sf_internal" |
@@ -34,6 +36,7 @@ class AgentState(TypedDict):
 
     # Final merged output
     final_answer: str
+    pending_action: Optional[dict]
     sources: Annotated[List[dict], add]           # all citations merged
     tokens_used: int
     reasoning_trace: Annotated[List[str], add]    # step-by-step execution log

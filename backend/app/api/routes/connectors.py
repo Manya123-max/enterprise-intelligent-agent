@@ -34,6 +34,14 @@ class McpUpdateRequest(BaseModel):
     enabled_tools: Optional[list[str]] = None
 
 
+class ConnectorUpdate(BaseModel):
+    name: Optional[str] = None
+    config: Optional[dict] = None
+    allowed_roles: Optional[list[str]] = None
+    schedule: Optional[str] = None
+    sync_now: bool = False
+
+
 class McpExecuteRequest(BaseModel):
     tool_name: str
     params: dict = {}
@@ -42,6 +50,21 @@ class McpExecuteRequest(BaseModel):
 @router.get("/adapters")
 def list_adapters(current_user: User = Depends(get_current_user)):
     return ADAPTER_CATALOG
+
+
+@router.get("/gdrive/browse")
+def browse_gdrive(
+    parent_id: str = "root",
+    search: Optional[str] = None,
+    current_user: User = Depends(get_current_user),
+):
+    """Browse folders and sub-documents inside Google Drive using authorized OAuth token."""
+    from app.connectors.gdrive import list_gdrive_items
+
+    try:
+        return list_gdrive_items(parent_id=parent_id, search=search)
+    except Exception as exc:
+        raise HTTPException(400, f"Google Drive browse failed: {exc}")
 
 
 @router.get("/")
@@ -78,6 +101,13 @@ def list_connectors(
                 "total_count": len(GMAIL_MCP_TOOLS),
             }
 
+        raw_cfg = c.config or {}
+        config_summary = {
+            k: raw_cfg[k]
+            for k in ("folder_id", "folder_name", "file_ids", "file_names", "url")
+            if k in raw_cfg
+        }
+
         items.append({
             "id": c.id,
             "name": c.name,
@@ -86,6 +116,7 @@ def list_connectors(
             "schedule": c.schedule,
             "last_synced_at": c.last_synced_at,
             "chunk_count": chunk_counts.get(c.id, 0),
+            "config_summary": config_summary,
             "latest_sync": {
                 "status": latest.status,
                 "synced_count": latest.synced_count,
@@ -153,6 +184,59 @@ async def trigger_sync(
 
     background_tasks.add_task(run_tracked_sync, connector.id)
     return {"status": "sync_started", "connector_id": connector_id}
+
+
+@router.patch("/{connector_id}")
+def update_connector(
+    connector_id: int,
+    req: ConnectorUpdate,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role(ROLE_ADMIN)),
+):
+    connector = db.query(Connector).filter(Connector.id == connector_id).first()
+    if not connector:
+        raise HTTPException(404, "Connector not found")
+
+    if req.name is not None:
+        connector.name = req.name.strip()
+    if req.allowed_roles is not None:
+        connector.allowed_roles = req.allowed_roles
+    if req.schedule is not None:
+        connector.schedule = req.schedule
+    if req.config is not None:
+        merged = dict(connector.config or {})
+        for k, v in req.config.items():
+            if v is None:
+                merged.pop(k, None)
+            else:
+                merged[k] = v
+        connector.config = merged
+
+    db.commit()
+    db.refresh(connector)
+    if req.sync_now:
+        background_tasks.add_task(run_tracked_sync, connector.id)
+    return {"status": "updated", "id": connector.id, "sync_started": req.sync_now}
+
+
+@router.delete("/{connector_id}")
+def delete_connector(
+    connector_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role(ROLE_ADMIN)),
+):
+    connector = db.query(Connector).filter(Connector.id == connector_id).first()
+    if not connector:
+        raise HTTPException(404, "Connector not found")
+
+    db.query(DocumentChunk).filter(DocumentChunk.connector_id == connector_id).delete(synchronize_session=False)
+    db.query(ConnectorSyncRun).filter(ConnectorSyncRun.connector_id == connector_id).delete(synchronize_session=False)
+    db.query(CollectionConnector).filter(CollectionConnector.connector_id == connector_id).delete(synchronize_session=False)
+    db.query(GmailMcpConfig).filter(GmailMcpConfig.connector_id == connector_id).delete(synchronize_session=False)
+    db.delete(connector)
+    db.commit()
+    return {"status": "deleted", "id": connector_id}
 
 
 @router.get("/{connector_id}/mcp")

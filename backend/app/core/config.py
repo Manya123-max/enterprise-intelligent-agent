@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     APP_NAME: str = "Enterprise Intelligent Agent"
     VERSION: str = "0.1.0"
     DEBUG: bool = False
+    CORS_ORIGINS: str = "http://localhost:3002,http://localhost:5173,https://peaceful-paletas-36631f.netlify.app"
 
     # Security
     SECRET_KEY: str = "your-secret-key-change-in-production"

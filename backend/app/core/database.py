@@ -45,11 +45,23 @@ def init_db():
         conn.execute(text("ALTER TABLE agents ADD COLUMN IF NOT EXISTS version INTEGER DEFAULT 1"))
         conn.commit()
 
+    from app.core.security import ROLE_ADMIN, get_password_hash
+    from app.models.user import User
     from app.services.guardrails import seed_default_guardrails
     from app.services.collections import seed_default_collection
     from app.services.agents import seed_default_agents
     db = SessionLocal()
     try:
+        if db.query(User).count() == 0:
+            db.add(User(
+                email="admin@nexus.ai",
+                full_name="Enterprise Admin",
+                hashed_password=get_password_hash("admin123"),
+                role=ROLE_ADMIN,
+                department="Platform",
+                is_active=True,
+            ))
+            db.commit()
         seed_default_guardrails(db)
         seed_default_collection(db)
         seed_default_agents(db)

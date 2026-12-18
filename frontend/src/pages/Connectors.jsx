@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   connectors as connApi,
   collections as colApi,
   vault as vaultApi,
 } from "../api/client";
+import GoogleDrivePickerModal from "../components/GoogleDrivePickerModal";
 
 const SOURCE_META = {
   gdrive: { label: "Google Drive", icon: "add_to_drive", color: "text-primary" },
@@ -21,6 +23,7 @@ const SOURCE_META = {
 };
 
 export default function Connectors() {
+  const [searchParams] = useSearchParams();
   const role = localStorage.getItem("nexus_role");
   const isAdmin = role === "admin";
 
@@ -43,6 +46,8 @@ export default function Connectors() {
 
   const [mcpModal, setMcpModal] = useState(null);
   const [savingMcp, setSavingMcp] = useState(false);
+  const [drivePickerOpen, setDrivePickerOpen] = useState(false);
+  const [editingDriveConn, setEditingDriveConn] = useState(null);
 
   const load = async () => {
     try {
@@ -53,6 +58,21 @@ export default function Connectors() {
       setAdapters(aRes.data);
       setCols(colRes.data);
       if (vRes) setSecrets(vRes.data);
+      const requestedAdapter = searchParams.get("adapter");
+      if (requestedAdapter && aRes.data?.length) {
+        const match = aRes.data.find((a) => a.type === requestedAdapter);
+        if (match) {
+          setSelectedAdapter(match);
+          setForm({
+            name: `${match.name} Source`,
+            secret_id: "",
+            collection_id: colRes.data?.[0]?.id ? String(colRes.data[0].id) : "",
+            allowed_roles: ["admin", "analyst"],
+            schedule: "",
+            fields: {},
+          });
+        }
+      }
       setError("");
     } catch (err) {
       setError(err.response?.data?.detail || "Failed to load connectors");
@@ -104,6 +124,19 @@ export default function Connectors() {
       await load();
     } finally {
       setSyncing(null);
+    }
+  };
+
+  const handleDelete = async (connector) => {
+    if (!window.confirm(`Delete connector "${connector.name}" and its ${connector.chunk_count} indexed chunk(s)?`)) {
+      return;
+    }
+    setError("");
+    try {
+      await connApi.remove(connector.id);
+      await load();
+    } catch (err) {
+      setError(err.response?.data?.detail || "Failed to delete connector");
     }
   };
 
@@ -271,18 +304,76 @@ export default function Connectors() {
             )}
 
             {(selectedAdapter.fields || []).map((f) => (
-              <label key={f.key} className="flex flex-col gap-xs">
+              <div key={f.key} className="flex flex-col gap-xs">
                 <span className="font-label text-label-lg text-on-surface">{f.label}</span>
-                <input
-                  placeholder={f.placeholder}
-                  value={form.fields[f.key] || ""}
-                  onChange={(e) =>
-                    setForm({ ...form, fields: { ...form.fields, [f.key]: e.target.value } })
-                  }
-                  className="px-md py-sm rounded-sm border border-outline bg-surface-card text-body-md text-on-surface focus:border-primary focus:outline-none"
-                />
-              </label>
+                <div className="flex flex-wrap items-center gap-sm">
+                  <input
+                    placeholder={f.placeholder}
+                    value={form.fields[f.key] || ""}
+                    onChange={(e) =>
+                      setForm({ ...form, fields: { ...form.fields, [f.key]: e.target.value } })
+                    }
+                    className="flex-1 min-w-[220px] px-md py-sm rounded-sm border border-outline bg-surface-card text-body-md text-on-surface focus:border-primary focus:outline-none"
+                  />
+                  {selectedAdapter.type === "gdrive" && f.key === "folder_id" && (
+                    <button
+                      type="button"
+                      onClick={() => setDrivePickerOpen(true)}
+                      className="inline-flex items-center gap-xs px-md py-sm rounded-sm border border-primary/40 bg-primary-container text-on-primary-container hover:bg-primary/15 font-label text-label-lg cursor-pointer shrink-0"
+                    >
+                      <span className="material-symbols-outlined text-[18px]">folder_open</span>
+                      <span>Browse Drive &amp; Sub-documents</span>
+                    </button>
+                  )}
+                </div>
+                {selectedAdapter.type === "gdrive" &&
+                  f.key === "folder_id" &&
+                  form.fields.file_ids?.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-sm pt-xs">
+                      <span className="font-label text-label-sm px-sm py-0.5 rounded-full bg-healthy-container text-on-healthy-container">
+                        {form.fields.file_ids.length} sub-document(s) selected:{" "}
+                        {(form.fields.file_names || []).slice(0, 3).join(", ")}
+                        {form.fields.file_ids.length > 3 ? "…" : ""}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const { file_ids, file_names, ...rest } = form.fields;
+                          setForm({ ...form, fields: rest });
+                        }}
+                        className="font-label text-label-sm text-primary hover:underline cursor-pointer"
+                      >
+                        Clear selection (sync full folder)
+                      </button>
+                    </div>
+                  )}
+              </div>
             ))}
+
+            <GoogleDrivePickerModal
+              open={drivePickerOpen}
+              mode="connector"
+              initialFolderId={form.fields.folder_id || "root"}
+              initialSelectedIds={form.fields.file_ids || []}
+              onClose={() => setDrivePickerOpen(false)}
+              onConfirm={({ folder, fileIds, fileNames }) => {
+                setDrivePickerOpen(false);
+                setForm((prev) => ({
+                  ...prev,
+                  name:
+                    folder?.name && prev.name === `${selectedAdapter.name} Source`
+                      ? `Drive · ${folder.name}`
+                      : prev.name,
+                  fields: {
+                    ...prev.fields,
+                    folder_id: folder?.id || prev.fields.folder_id || "root",
+                    ...(fileIds?.length
+                      ? { file_ids: fileIds, file_names: fileNames }
+                      : { file_ids: undefined, file_names: undefined }),
+                  },
+                }));
+              }}
+            />
 
             <div className="flex flex-wrap items-center gap-md text-body-sm text-on-surface">
               <span className="font-label text-label-lg">Allowed roles:</span>
@@ -341,7 +432,7 @@ export default function Connectors() {
               return (
                 <article
                   key={c.id}
-                  className="bg-surface-card border border-outline-variant rounded-lg p-xl flex flex-col justify-between gap-md h-full"
+                  className="bg-surface-card border border-outline-variant rounded-lg p-xl flex flex-col justify-between gap-md h-full min-w-0 overflow-hidden"
                 >
                   <div className="flex items-start justify-between gap-md">
                     <div className="flex items-start gap-sm">
@@ -360,7 +451,7 @@ export default function Connectors() {
                     </span>
                   </div>
 
-                  <div className="flex flex-col gap-xs text-body-sm text-on-surface-variant">
+                  <div className="flex flex-col gap-xs text-body-sm text-on-surface-variant min-w-0">
                     <span>
                       Allowed roles:{" "}
                       <strong className="text-on-surface capitalize">
@@ -374,13 +465,25 @@ export default function Connectors() {
                     )}
                     {sync && (
                       <span
-                        className={`font-mono text-mono-sm tabular-nums ${
+                        title={sync.error_message || undefined}
+                        className={`font-mono text-mono-sm tabular-nums break-words [overflow-wrap:anywhere] ${
                           sync.status === "failed" ? "text-error" : "text-on-surface"
                         }`}
                       >
                         {sync.synced_count.toLocaleString()} synced · {sync.skipped_count.toLocaleString()} skipped ·{" "}
                         {sync.failed_count} failed
                         {sync.error_message ? ` (${sync.error_message})` : ""}
+                      </span>
+                    )}
+                    {c.source_type === "gdrive" && (
+                      <span className="font-mono text-mono-sm text-on-surface-muted break-words [overflow-wrap:anywhere]">
+                        Scope:{" "}
+                        <strong className="text-on-surface">
+                          {c.config_summary?.folder_name || c.config_summary?.folder_id || "root"}
+                        </strong>
+                        {c.config_summary?.file_ids?.length > 0
+                          ? ` · ${c.config_summary.file_ids.length} selected sub-document(s)`
+                          : " · Entire folder"}
                       </span>
                     )}
                     {c.mcp && (
@@ -391,7 +494,16 @@ export default function Connectors() {
                   </div>
 
                   {isAdmin && (
-                    <footer className="flex items-center justify-end gap-sm pt-md border-t border-outline-variant">
+                    <footer className="flex flex-wrap items-center justify-end gap-sm pt-md border-t border-outline-variant">
+                      {c.source_type === "gdrive" && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingDriveConn(c)}
+                          className="px-md py-xs rounded-sm border border-primary/40 bg-primary-container text-on-primary-container hover:bg-primary/15 font-label text-label-lg cursor-pointer"
+                        >
+                          Select Documents
+                        </button>
+                      )}
                       {c.source_type === "gmail" && (
                         <button
                           type="button"
@@ -409,6 +521,13 @@ export default function Connectors() {
                       >
                         {syncing === c.id ? "Syncing..." : "Sync Now"}
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(c)}
+                        className="px-md py-xs rounded-sm border border-error-accent/30 text-error hover:bg-error-container font-label text-label-sm cursor-pointer"
+                      >
+                        Delete
+                      </button>
                     </footer>
                   )}
                 </article>
@@ -417,6 +536,39 @@ export default function Connectors() {
           </div>
         )}
       </section>
+
+      {/* Edit Existing Google Drive Folder / Sub-document Selection */}
+      <GoogleDrivePickerModal
+        open={Boolean(editingDriveConn)}
+        mode="connector"
+        initialFolderId={
+          editingDriveConn?.config_summary?.folder_id === "drive_policies_root"
+            ? "root"
+            : editingDriveConn?.config_summary?.folder_id || "root"
+        }
+        initialSelectedIds={editingDriveConn?.config_summary?.file_ids || []}
+        onClose={() => setEditingDriveConn(null)}
+        onConfirm={async ({ folder, fileIds, fileNames }) => {
+          const target = editingDriveConn;
+          setEditingDriveConn(null);
+          if (!target) return;
+          setError("");
+          try {
+            await connApi.update(target.id, {
+              config: {
+                folder_id: folder?.id || "root",
+                folder_name: folder?.name || "My Drive",
+                file_ids: fileIds?.length ? fileIds : null,
+                file_names: fileNames?.length ? fileNames : null,
+              },
+              sync_now: true,
+            });
+            await load();
+          } catch (err) {
+            setError(err.response?.data?.detail || "Failed to update Google Drive selection");
+          }
+        }}
+      />
 
       {/* Gmail MCP Settings Modal */}
       {mcpModal && (

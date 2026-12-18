@@ -7,6 +7,7 @@ import os
 import uuid
 import tempfile
 from fastapi import APIRouter, Depends, UploadFile, File, HTTPException
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from docx import Document as DocxDocument
 from langchain_core.documents import Document
@@ -180,3 +181,78 @@ def clear_session_upload(
     )
     db.commit()
     return {"deleted_chunks": deleted, "session_tag": session_tag}
+
+
+class GdriveImportRequest(BaseModel):
+    file_ids: list[str]
+
+
+@router.post("/gdrive")
+def import_gdrive_files_to_session(
+    req: GdriveImportRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Import selected Google Drive sub-documents directly into the user's chat session."""
+    from app.connectors.gdrive import load_gdrive_documents
+
+    clean_ids = [fid.strip() for fid in req.file_ids if fid and fid.strip()]
+    if not clean_ids:
+        raise HTTPException(400, "Select at least one Google Drive document to import.")
+
+    connector_id = get_or_create_session_connector(current_user.id, db)
+    splitter = RecursiveCharacterTextSplitter(chunk_size=512, chunk_overlap=64)
+    embeddings = get_embeddings()
+    imported = []
+
+    for fid in clean_ids:
+        try:
+            docs = load_gdrive_documents(file_ids=[fid])
+        except Exception as exc:
+            raise HTTPException(400, f"Failed to load Google Drive file '{fid}': {exc}")
+
+        if not docs:
+            continue
+
+        chunks = splitter.split_documents(docs)
+        first_meta = docs[0].metadata or {}
+        filename = first_meta.get("title") or first_meta.get("source") or f"GoogleDrive_{fid}"
+        source_url = first_meta.get("source", "")
+        session_tag = str(uuid.uuid4())[:8]
+
+        stored = 0
+        for i, chunk in enumerate(chunks):
+            vector = embeddings.embed_query(chunk.page_content)
+            meta = chunk.metadata or {}
+            db.add(
+                DocumentChunk(
+                    connector_id=connector_id,
+                    source_name=filename,
+                    source_type="session_upload",
+                    source_url=source_url,
+                    page_number=meta.get("page", None),
+                    chunk_index=i,
+                    content=chunk.page_content,
+                    embedding=vector,
+                    chunk_metadata={
+                        "user_id": current_user.id,
+                        "session_tag": session_tag,
+                        "original_filename": filename,
+                        "gdrive_file_id": fid,
+                    },
+                )
+            )
+            stored += 1
+
+        imported.append(
+            {
+                "file_id": fid,
+                "filename": filename,
+                "chunks_stored": stored,
+                "connector_id": connector_id,
+                "session_tag": session_tag,
+            }
+        )
+
+    db.commit()
+    return {"imported": imported}

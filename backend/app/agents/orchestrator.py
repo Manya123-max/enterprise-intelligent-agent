@@ -17,6 +17,8 @@ Route taxonomy
   "blocked"     → guardrail triggered, stop immediately
 """
 import asyncio
+import json
+import re
 from typing import Literal
 
 from langgraph.graph import StateGraph, END
@@ -74,6 +76,16 @@ Respond with ONLY the route name (one of: internal, web, salesforce,
 sf_internal, sf_web, both, all)."""
 
 
+EMAIL_INTENT_RE = re.compile(
+    r"\b((send|draft|prepare|write|compose)\s+(?:an?\s+)?(?:[a-z0-9_-]+\s+){0,3}(e-?mail|mail)|e-?mail\s+to|mail\s+to|reply\s+(via\s+)?(e-?mail|gmail)|forward\s+(this\s+)?(via\s+)?(e-?mail|gmail))\b",
+    re.I,
+)
+
+
+def _has_email_intent(query: str) -> bool:
+    return bool(EMAIL_INTENT_RE.search(query or ""))
+
+
 async def route_query(state: AgentState) -> dict:
     """Classify query → decide which agents to invoke."""
     trace = [f"[Orchestrator] Routing: '{state['query'][:80]}...'"]
@@ -119,10 +131,20 @@ async def route_query(state: AgentState) -> dict:
             "sf_internal": "all",
         }.get(route, route)
 
+    enabled_tools = state.get("enabled_tools")
+    wants_email = _has_email_intent(masked_query)
+    email_allowed = enabled_tools is None or "gmail_mcp" in enabled_tools
+    email_intent = wants_email and email_allowed
+    if wants_email and not email_allowed:
+        trace.append("[Orchestrator] Email requested, but 'gmail_mcp' is not enabled on this agent.")
+    elif email_intent:
+        trace.append("[Orchestrator] Email action detected — will pause at confirmation gate before sending.")
+
     trace.append(f"[Orchestrator] Route → {route} (web_search={mode})")
     return {
         "route": route,
         "query": masked_query,
+        "email_intent": email_intent,
         "pii_detected": pii_info or None,
         "guardrail_triggered": guardrail["reason"] if guardrail["triggered"] else None,
         "reasoning_trace": trace,
@@ -280,6 +302,80 @@ async def merge_answers(state: AgentState) -> dict:
     return {"final_answer": final, "reasoning_trace": trace}
 
 
+EMAIL_DRAFT_PROMPT = """You are drafting an outbound enterprise email for human approval before sending.
+Using the user's request and the retrieved context below, produce ONLY a valid JSON object with keys:
+- "to": recipient email address (or empty string "" if none was specified)
+- "subject": concise, professional subject line
+- "body": clear, well-structured plain-text email body
+
+Do not include markdown code fences or extra text outside the JSON.
+
+User Request:
+{query}
+
+Context / Synthesized Findings:
+{context}
+
+JSON:"""
+
+
+def _extract_email_json(raw: str, query: str, fallback_body: str) -> dict:
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw or "").strip(), flags=re.I | re.S)
+    parsed = {}
+    try:
+        parsed = json.loads(cleaned)
+    except Exception:
+        match = re.search(r"\{.*\}", cleaned, flags=re.S)
+        if match:
+            try:
+                parsed = json.loads(match.group(0))
+            except Exception:
+                parsed = {}
+
+    to_addr = (parsed.get("to") or "").strip()
+    if not to_addr:
+        m_email = re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", query or "")
+        if m_email:
+            to_addr = m_email.group(0)
+
+    subject = (parsed.get("subject") or "Enterprise Intelligent Agent Update").strip()
+    body = (parsed.get("body") or fallback_body or "").strip()
+    return {"to": to_addr, "subject": subject, "body": body}
+
+
+async def prepare_email_action(state: AgentState) -> dict:
+    """Compose a structured outbound email draft and stop at the confirmation gate."""
+    context = state.get("final_answer") or ""
+    llm = get_llm(temperature=0.1, endpoint_id=state.get("llm_endpoint_id"))
+    prompt = ChatPromptTemplate.from_messages([("human", EMAIL_DRAFT_PROMPT)])
+    chain = prompt | llm | StrOutputParser()
+    raw = await chain.ainvoke({"query": state["query"], "context": context[:4000]})
+    draft = _extract_email_json(raw, state["query"], context)
+
+    preview_note = (
+        "### Outbound Email Confirmation Required\n"
+        "I have prepared the email draft below from your workspace context. "
+        "Please review or edit the **To**, **Subject**, and **Body** fields, then click **Approve & Send Email** to dispatch it."
+    )
+    combined_answer = f"{context}\n\n---\n\n{preview_note}" if context.strip() else preview_note
+    return {
+        "route": "email_draft",
+        "final_answer": combined_answer,
+        "pending_action": {
+            "type": "send_email",
+            "to": draft["to"],
+            "subject": draft["subject"],
+            "body": draft["body"],
+            "status": "pending_confirmation",
+        },
+        "reasoning_trace": ["[EmailNode] Prepared outbound email draft — awaiting human confirmation before sending."],
+    }
+
+
+def decide_after_merge(state: AgentState) -> Literal["email_action", "end"]:
+    return "email_action" if state.get("email_intent") else "end"
+
+
 # ── Build graph ───────────────────────────────────────────────────────────────
 
 def build_orchestrator() -> StateGraph:
@@ -295,6 +391,7 @@ def build_orchestrator() -> StateGraph:
     graph.add_node("internal_web_parallel",run_internal_web_parallel)
     graph.add_node("all_parallel",         run_all_parallel)
     graph.add_node("merge",                merge_answers)
+    graph.add_node("email_action",         prepare_email_action)
 
     # Entry
     graph.set_entry_point("router")
@@ -327,7 +424,15 @@ def build_orchestrator() -> StateGraph:
     ):
         graph.add_edge(node, "merge")
 
-    graph.add_edge("merge", END)
+    graph.add_conditional_edges(
+        "merge",
+        decide_after_merge,
+        {
+            "email_action": "email_action",
+            "end": END,
+        },
+    )
+    graph.add_edge("email_action", END)
     return graph.compile()
 
 
@@ -346,6 +451,7 @@ async def run_query(
     web_search_mode: str = "off",
     quality: str = "medium",
     chat_history: list[dict] | None = None,
+    enabled_tools: list[str] | None = None,
 ) -> dict:
     """Public entry point — run any query through the full pipeline."""
     initial: AgentState = {
@@ -359,6 +465,8 @@ async def run_query(
         "web_search_mode": web_search_mode,
         "quality": quality,
         "chat_history": chat_history or [],
+        "enabled_tools": enabled_tools,
+        "email_intent": False,
         "route": "",
         "internal_docs": [],
         "internal_answer": None,
@@ -367,6 +475,7 @@ async def run_query(
         "sf_answer": None,
         "sf_sources": [],
         "final_answer": "",
+        "pending_action": None,
         "sources": [],
         "tokens_used": 0,
         "reasoning_trace": [],

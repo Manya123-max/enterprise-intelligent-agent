@@ -3,6 +3,7 @@ Connector adapter catalog and tracked sync runner (records ConnectorSyncRun stat
 """
 from datetime import datetime
 from app.core.database import SessionLocal
+from app.models import user as _user_model, audit as _audit_model  # noqa: F401
 from app.models.document import Connector
 from app.models.governance import ConnectorSyncRun
 from app.services.vault import get_secret_value_by_id
@@ -121,7 +122,11 @@ def run_tracked_sync(connector_id: int) -> None:
         stype = connector.source_type.lower()
         if stype == "gdrive":
             from app.connectors.gdrive import ingest_gdrive
-            result = ingest_gdrive(connector_id=connector.id, folder_id=cfg.get("folder_id", ""))
+            result = ingest_gdrive(
+                connector_id=connector.id,
+                folder_id=cfg.get("folder_id", ""),
+                file_ids=cfg.get("file_ids"),
+            )
         elif stype == "salesforce":
             from app.connectors.salesforce_connector import ingest_salesforce
             result = ingest_salesforce(connector_id=connector.id, config=cfg, objects=cfg.get("objects"))
@@ -144,11 +149,14 @@ def run_tracked_sync(connector_id: int) -> None:
         connector.last_synced_at = datetime.utcnow()
         db.commit()
     except Exception as exc:
+        db.rollback()
         if run is not None:
-            run.status = "failed"
-            run.failed_count = max(1, run.failed_count or 0)
-            run.error_message = str(exc)[:500]
-            run.finished_at = datetime.utcnow()
-            db.commit()
+            run = db.query(ConnectorSyncRun).filter(ConnectorSyncRun.id == run.id).first()
+            if run is not None:
+                run.status = "failed"
+                run.failed_count = max(1, run.failed_count or 0)
+                run.error_message = str(exc)[:500]
+                run.finished_at = datetime.utcnow()
+                db.commit()
     finally:
         db.close()

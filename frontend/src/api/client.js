@@ -11,13 +11,16 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
-// Auto-logout on 401
+// Auto-logout on 401 (skip login requests so error banner stays visible)
 api.interceptors.response.use(
   (res) => res,
   (err) => {
-    if (err.response?.status === 401) {
+    const isLoginRequest = err.config?.url?.includes("/auth/login");
+    if (err.response?.status === 401 && !isLoginRequest) {
       localStorage.removeItem("nexus_token");
-      window.location.href = "/login";
+      if (window.location.pathname !== "/login") {
+        window.location.href = "/login";
+      }
     }
     return Promise.reject(err);
   }
@@ -31,13 +34,17 @@ export const auth = {
 
 export const query = {
   ask: (payload) => api.post("/query/", payload),
+  confirmEmail: (payload) => api.post("/query/confirm-email", payload),
 };
 
 export const connectors = {
   adapters: () => api.get("/connectors/adapters"),
   list: () => api.get("/connectors/"),
   create: (data) => api.post("/connectors/", data),
+  update: (id, data) => api.patch(`/connectors/${id}`, data),
   sync: (id) => api.post(`/connectors/${id}/sync`),
+  remove: (id) => api.delete(`/connectors/${id}`),
+  browseGdrive: (params = {}) => api.get("/connectors/gdrive/browse", { params }),
   getMcp: (id) => api.get(`/connectors/${id}/mcp`),
   updateMcp: (id, data) => api.put(`/connectors/${id}/mcp`, data),
 };
@@ -50,6 +57,7 @@ export const upload = {
       headers: { "Content-Type": "multipart/form-data" },
     });
   },
+  fromGdrive: (fileIds) => api.post("/upload/gdrive", { file_ids: fileIds }),
   clearSession: (sessionTag) => api.delete(`/upload/session/${sessionTag}`),
 };
 

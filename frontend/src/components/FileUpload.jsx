@@ -1,11 +1,13 @@
 import { useState, useRef } from "react";
 import { upload as uploadApi } from "../api/client";
+import GoogleDrivePickerModal from "./GoogleDrivePickerModal";
 
 const SUPPORTED = [".pdf", ".txt", ".md", ".docx", ".csv"];
 
 export default function FileUpload({ onUploaded }) {
   const [files, setFiles] = useState([]);
   const [uploading, setUploading] = useState(false);
+  const [driveOpen, setDriveOpen] = useState(false);
   const inputRef = useRef();
 
   const handleDrop = (e) => {
@@ -40,6 +42,37 @@ export default function FileUpload({ onUploaded }) {
       }
     }
     setUploading(false);
+  };
+
+  const handleDriveImport = async ({ fileIds }) => {
+    setDriveOpen(false);
+    if (!fileIds?.length) return;
+    setUploading(true);
+    try {
+      const { data } = await uploadApi.fromGdrive(fileIds);
+      for (const item of data.imported || []) {
+        const entry = {
+          name: item.filename,
+          sessionTag: item.session_tag,
+          chunks: item.chunks_stored,
+          status: "ready",
+          source: "gdrive",
+        };
+        setFiles((prev) => [...prev, entry]);
+        onUploaded?.(entry);
+      }
+    } catch (err) {
+      setFiles((prev) => [
+        ...prev,
+        {
+          name: "Google Drive import",
+          status: "error",
+          error: err.response?.data?.detail || "Import failed",
+        },
+      ]);
+    } finally {
+      setUploading(false);
+    }
   };
 
   const removeFile = async (idx) => {
@@ -80,6 +113,18 @@ export default function FileUpload({ onUploaded }) {
             </span>
           )}
         </div>
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setDriveOpen(true);
+          }}
+          className="inline-flex items-center gap-xs px-md py-xs rounded-sm border border-outline-variant bg-surface-card hover:border-primary text-primary font-label text-label-sm cursor-pointer"
+        >
+          <span className="material-symbols-outlined text-[16px]">add_to_drive</span>
+          <span>From Google Drive</span>
+        </button>
       </div>
 
       {files.length > 0 && (
@@ -110,6 +155,13 @@ export default function FileUpload({ onUploaded }) {
           ))}
         </div>
       )}
+
+      <GoogleDrivePickerModal
+        open={driveOpen}
+        mode="upload"
+        onClose={() => setDriveOpen(false)}
+        onConfirm={handleDriveImport}
+      />
     </div>
   );
 }

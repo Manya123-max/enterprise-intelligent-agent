@@ -20,8 +20,12 @@ export default function Login() {
       localStorage.setItem("nexus_name", data.full_name);
       localStorage.setItem("nexus_email", email);
       navigate("/chat");
-    } catch {
-      setError("Invalid enterprise credentials. Please verify your email and password.");
+    } catch (err) {
+      if (!err.response) {
+        setError("Cannot reach the backend API. Check VITE_API_URL and backend CORS settings.");
+      } else {
+        setError("Invalid enterprise credentials. Please verify your email and password.");
+      }
     } finally {
       setLoading(false);
     }

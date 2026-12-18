@@ -1,6 +1,10 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { agents as agentsApi, collections as colApi } from "../api/client";
+import {
+  agents as agentsApi,
+  collections as colApi,
+  connectors as connApi,
+} from "../api/client";
 
 const TABS = [
   { id: "all", label: "All Agents" },
@@ -75,11 +79,24 @@ const AGENT_PATTERNS = [
 ];
 
 const TOOL_OPTIONS = [
-  { id: "internal", label: "Internal Docs RAG", desc: "Vector search across scoped pgvector collections" },
-  { id: "web", label: "Web Search", desc: "Public research via Tavily when allowed by chat mode" },
-  { id: "salesforce", label: "Salesforce CRM", desc: "Live SOQL queries + CRM opportunity indexing" },
-  { id: "gmail_mcp", label: "Gmail MCP Tools", desc: "30 configurable Gmail draft, thread & label actions" },
+  { id: "internal", label: "Internal Docs RAG", desc: "Vector search across scoped pgvector collections", icon: "library_books", sourceType: null },
+  { id: "web", label: "Web Search & Crawler", desc: "Public research via Tavily and indexed web pages", icon: "language", sourceType: "web" },
+  { id: "salesforce", label: "Salesforce CRM", desc: "Live SOQL queries + CRM opportunity indexing", icon: "cloud", sourceType: "salesforce" },
+  { id: "gmail_mcp", label: "Gmail MCP Tools (30 Actions)", desc: "Read threads + send, draft, reply & label emails", icon: "mail", sourceType: "gmail" },
 ];
+
+const CONNECTOR_ICONS = {
+  gdrive: "add_to_drive",
+  gmail: "mail",
+  salesforce: "cloud",
+  web: "language",
+  slack: "tag",
+  jira: "bug_report",
+  sharepoint: "folder_shared",
+  notion: "article",
+  s3: "cloud_upload",
+  postgres: "database",
+};
 
 const CAT_BADGES = {
   Support: "bg-primary-container text-on-primary-container",
@@ -114,6 +131,8 @@ export default function Agents() {
   const [categories, setCategories] = useState(["Custom", "Support", "HR", "Client", "Finance", "Engineering"]);
   const [endpoints, setEndpoints] = useState([]);
   const [collections, setCollections] = useState([]);
+  const [connectors, setConnectors] = useState([]);
+  const [adapters, setAdapters] = useState([]);
   const [options, setOptions] = useState({
     guardrail_profiles: [],
     roles: ["admin", "analyst", "viewer"],
@@ -156,12 +175,16 @@ export default function Agents() {
       agentsApi.endpoints(),
       colApi.list(),
       agentsApi.options(),
+      connApi.list(),
+      connApi.adapters(),
     ])
-      .then(([catRes, epRes, colRes, optRes]) => {
+      .then(([catRes, epRes, colRes, optRes, connRes, adapRes]) => {
         setCategories(catRes.data);
         setEndpoints(epRes.data);
         setCollections(colRes.data);
         if (optRes?.data) setOptions(optRes.data);
+        if (connRes?.data) setConnectors(connRes.data);
+        if (adapRes?.data) setAdapters(adapRes.data);
       })
       .catch(() => {});
   }, []);
@@ -291,7 +314,7 @@ export default function Agents() {
     return (
       <div className="p-2xl h-full overflow-y-auto flex flex-col gap-xl bg-surface text-on-surface">
         {/* Top Header */}
-        <header className="flex flex-wrap items-start justify-between gap-md">
+        <header className="flex flex-wrap items-start justify-between gap-md shrink-0">
           <div>
             <div className="flex items-center gap-sm">
               <span className="w-1 h-6 rounded-full bg-primary" aria-hidden="true" />
@@ -321,17 +344,17 @@ export default function Agents() {
         </header>
 
         {/* 8-Step Horizontal Stepper */}
-        <nav aria-label="Agent configuration steps" className="bg-surface-card border border-outline-variant rounded-xl px-lg py-md overflow-x-auto">
-          <ol className="flex items-center gap-sm min-w-max">
+        <nav aria-label="Agent configuration steps" className="bg-surface-card border border-outline-variant rounded-xl px-md py-sm shrink-0">
+          <ol className="flex flex-wrap items-center justify-between gap-xs">
             {WIZARD_STEPS.map((s, idx) => {
               const done = s.id < step;
               const active = s.id === step;
               return (
-                <li key={s.id} className="flex items-center gap-sm">
+                <li key={s.id} className="flex items-center gap-xs">
                   <button
                     type="button"
                     onClick={() => setStep(s.id)}
-                    className={`flex items-center gap-xs px-sm py-xs rounded-full font-label text-label-sm transition-colors cursor-pointer ${
+                    className={`flex items-center gap-xs px-sm py-xs rounded-full font-label text-label-sm whitespace-nowrap transition-colors cursor-pointer ${
                       active
                         ? "bg-primary-container text-on-primary-container ring-1 ring-primary/40"
                         : done
@@ -340,7 +363,7 @@ export default function Agents() {
                     }`}
                   >
                     <span
-                      className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-mono tabular-nums ${
+                      className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-mono tabular-nums shrink-0 ${
                         active || done
                           ? "bg-primary text-on-primary"
                           : "bg-surface-subtle text-on-surface-muted border border-outline-variant"
@@ -355,7 +378,7 @@ export default function Agents() {
                     <span>{s.label}</span>
                   </button>
                   {idx < WIZARD_STEPS.length - 1 && (
-                    <span className="w-6 h-px bg-outline-variant" aria-hidden="true" />
+                    <span className="w-3 hidden xl:block h-px bg-outline-variant shrink-0" aria-hidden="true" />
                   )}
                 </li>
               );
@@ -534,34 +557,171 @@ export default function Agents() {
           {step === 4 && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-xl">
               <div className="flex flex-col gap-md">
-                <h2 className="font-headline text-headline-md text-on-surface">4. Enabled Tools &amp; MCP</h2>
-                <p className="font-body text-body-sm text-on-surface-variant">
-                  Select which retrieval and action integrations this agent may invoke.
-                </p>
-                <div className="flex flex-col gap-sm">
+                <div className="flex flex-wrap items-center justify-between gap-sm">
+                  <div>
+                    <h2 className="font-headline text-headline-md text-on-surface">4. Tools &amp; Connector Bindings</h2>
+                    <p className="font-body text-body-sm text-on-surface-variant">
+                      Bind core agent capabilities and enterprise data connectors.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => navigate("/connectors")}
+                    className="inline-flex items-center gap-xs px-md py-xs rounded-sm border border-primary/30 bg-primary-container text-on-primary-container hover:bg-primary/15 font-label text-label-sm cursor-pointer shrink-0"
+                  >
+                    <span>Tools &amp; Connectors</span>
+                    <span className="material-symbols-outlined text-[15px]">open_in_new</span>
+                  </button>
+                </div>
+
+                {/* Core Intelligence & MCP Tools */}
+                <div className="flex flex-col gap-xs">
+                  <span className="font-label text-label-sm uppercase text-on-surface-muted">
+                    Core Capabilities &amp; MCP
+                  </span>
                   {TOOL_OPTIONS.map((t) => {
                     const active = form.enabled_tools.includes(t.id);
+                    const matchedConns = t.sourceType
+                      ? connectors.filter((c) => c.source_type === t.sourceType)
+                      : [];
                     return (
-                      <button
+                      <div
                         key={t.id}
-                        type="button"
+                        role="button"
+                        tabIndex={0}
                         onClick={() => toggleArrayItem("enabled_tools", t.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleArrayItem("enabled_tools", t.id);
+                          }
+                        }}
                         className={`text-left p-md rounded-lg border transition-colors cursor-pointer flex items-center justify-between gap-md ${
                           active
                             ? "border-primary bg-primary-container/40"
                             : "border-outline-variant bg-surface hover:border-primary"
                         }`}
                       >
-                        <div>
-                          <div className="font-label text-label-lg text-on-surface">{t.label}</div>
-                          <div className="font-body text-body-sm text-on-surface-variant">{t.desc}</div>
+                        <div className="flex items-start gap-sm min-w-0">
+                          <span className="material-symbols-outlined text-[20px] text-primary mt-0.5 shrink-0">
+                            {t.icon}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-xs">
+                              <span className="font-label text-label-lg text-on-surface">{t.label}</span>
+                              {t.sourceType && (
+                                <span
+                                  className={`font-label text-label-sm px-sm py-0.5 rounded-full ${
+                                    matchedConns.length > 0
+                                      ? "bg-healthy-container text-on-healthy-container"
+                                      : "bg-surface-subtle text-on-surface-muted"
+                                  }`}
+                                >
+                                  {matchedConns.length > 0 ? `Connected (${matchedConns.length})` : "Not configured"}
+                                </span>
+                              )}
+                            </div>
+                            <div className="font-body text-body-sm text-on-surface-variant">{t.desc}</div>
+                          </div>
                         </div>
-                        <span className={`material-symbols-outlined text-[20px] ${active ? "text-primary" : "text-on-surface-muted"}`}>
-                          {active ? "check_box" : "check_box_outline_blank"}
-                        </span>
-                      </button>
+                        <div className="flex items-center gap-sm shrink-0">
+                          {t.sourceType && matchedConns.length === 0 && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                navigate(`/connectors?adapter=${t.sourceType}`);
+                              }}
+                              className="px-sm py-xs rounded-sm border border-outline-variant bg-surface-card hover:border-primary font-label text-label-sm text-primary cursor-pointer"
+                            >
+                              Setup →
+                            </button>
+                          )}
+                          <span className={`material-symbols-outlined text-[20px] ${active ? "text-primary" : "text-on-surface-muted"}`}>
+                            {active ? "check_box" : "check_box_outline_blank"}
+                          </span>
+                        </div>
+                      </div>
                     );
                   })}
+                </div>
+
+                {/* Additional Enterprise Connectors from Tools & Connectors */}
+                <div className="flex flex-col gap-xs pt-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-label text-label-sm uppercase text-on-surface-muted">
+                      Enterprise Connectors
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => navigate("/connectors")}
+                      className="font-label text-label-sm text-primary hover:underline cursor-pointer"
+                    >
+                      Configure all connectors →
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-sm max-h-60 overflow-y-auto pr-xs">
+                    {adapters
+                      .filter((a) => !["web", "salesforce", "gmail"].includes(a.type))
+                      .map((a) => {
+                        const active = form.enabled_tools.includes(a.type);
+                        const matched = connectors.filter((c) => c.source_type === a.type);
+                        return (
+                          <div
+                            key={a.type}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => toggleArrayItem("enabled_tools", a.type)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                toggleArrayItem("enabled_tools", a.type);
+                              }
+                            }}
+                            className={`p-md rounded-lg border transition-colors cursor-pointer flex flex-col justify-between gap-sm ${
+                              active
+                                ? "border-primary bg-primary-container/40"
+                                : "border-outline-variant bg-surface hover:border-primary"
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-xs">
+                              <div className="flex items-center gap-xs min-w-0">
+                                <span className="material-symbols-outlined text-[18px] text-primary shrink-0">
+                                  {CONNECTOR_ICONS[a.type] || "extension"}
+                                </span>
+                                <span className="font-label text-label-lg text-on-surface truncate">
+                                  {a.name}
+                                </span>
+                              </div>
+                              <span className={`material-symbols-outlined text-[18px] shrink-0 ${active ? "text-primary" : "text-on-surface-muted"}`}>
+                                {active ? "check_box" : "check_box_outline_blank"}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-xs">
+                              <span
+                                className={`font-label text-label-sm px-sm py-0.5 rounded-full ${
+                                  matched.length > 0
+                                    ? "bg-healthy-container text-on-healthy-container"
+                                    : "bg-surface-subtle text-on-surface-muted"
+                                }`}
+                              >
+                                {matched.length > 0 ? `${matched.length} active` : "Not configured"}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  navigate(`/connectors?adapter=${a.type}`);
+                                }}
+                                className="font-label text-label-sm text-primary hover:underline cursor-pointer"
+                              >
+                                {matched.length > 0 ? "Manage →" : "Setup →"}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
                 </div>
               </div>
 
